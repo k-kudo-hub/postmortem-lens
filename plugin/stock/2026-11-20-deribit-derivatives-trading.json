@@ -1,0 +1,71 @@
+{
+	"id": "2026-11-20-deribit-derivatives-trading",
+	"title": "内部メッセージングの過負荷で、リスク確認が止まり取引が全面停止した Deribit の障害",
+	"provider": "Deribit",
+	"service": "Deribit の取引（デリバティブ・スポット、Coinbase Global Derivatives と Coinbase のスポット信用取引にも波及）",
+	"startedAt": "2026-11-20",
+	"duration": "取引の停止は2回（16:09〜16:34 UTC、19:13 UTC から再開まで）。全デリバティブの再開は22:21 UTC、残りのスポット市場は23:13 UTC",
+	"source": {
+		"title": "A Postmortem of Our November 20, 2026 Derivatives Trading Outage",
+		"url": "https://insights.deribit.com/exchange-updates/a-postmortem-of-our-november-20-2026-derivatives-trading-outage/",
+		"publisher": "Deribit",
+		"note": "2026-11-22 公開。原因は初期調査の段階で、報告は完全な原因分析を行うとしている"
+	},
+	"summary": "取引所の部品どうしの更新を運ぶメッセージングが過負荷になり、リスク確認の仕組みが必要な更新を受け取れず失敗して、全銘柄で自動停止した。最初の復旧は持たず、2回目の停止ではコアシステムの再起動とデータベースの再同期が必要になった。",
+	"weaknesses": [
+		{
+			"id": "shared-messaging-overload-starves-risk-checks",
+			"viewpoint": "cascade.shared-entry",
+			"title": "重要な更新と、そうでない負荷が同じメッセージングを通る",
+			"whatHappened": "部品どうしの更新を運ぶ内部のメッセージングが過負荷になり、リスクを確認する仕組みが必要な更新を受け取れなくなって失敗した。確認できない状態では取引を続けない設計のため、全銘柄が自動で止まった。報告は、市場データを取引・リスク確認の系から切り離すことを対策に挙げている。",
+			"quotes": [
+				"Our early investigation points to an overload in the messaging system that passes updates between key parts of the exchange. Some of the systems that check trading risk stopped receiving the updates they needed and failed.",
+				"Building an ultra-fast matching engine moved part of our latency problem into slower components around it, and under the load of a fast market those components became the constraint."
+			],
+			"reportedFixes": [
+				"We’re adding computing capacity at Deribit’s data centers and will move some market data workloads to the cloud, freeing up capacity for trading and risk checks.",
+				"We’re adding controls that slow incoming work when a system is close to capacity, so critical updates can keep flowing.",
+				"We’re distributing requests that require more computing power and tightening limits where those requests could overwhelm shared systems."
+			],
+			"lookFor": [
+				"1つのメッセージブローカー・キュー・トピック（Kafka・RabbitMQ・NATS・SQS・Redis Pub/Sub など）に、止めてはいけない更新（認可・残高・リスク・在庫の確認）と、遅れてよい配信（市場データ・通知・分析）を同居させている設定",
+				"コンシューマーの処理を遅らせる負荷から、重要な更新を守るための優先度・別のキュー・別のブローカー・別のクラスタが、設定にないこと",
+				"キューの深さ・消費の遅れ・メッセージの滞留時間に上限や警報がなく、過負荷になるまで気づけない設定",
+				"処理が遅いと分かっている周辺の部品（認可・リスク確認・永続化）が、速い入口から無制限に受け取る設定（バックプレッシャーやレート制限のないコード）"
+			],
+			"countermeasures": [
+				{
+					"action": "止めてはいけない更新を運ぶ経路を、遅れてよい配信とは別のキュー・別の資源に分け、入口には容量に近づいたら受け取りを絞る仕組みを置く",
+					"firstStep": "メッセージングの設定を開き、重要な更新と遅れてよい配信が同じブローカー・同じキューを共有していないか数える"
+				},
+				{
+					"action": "キューの深さと消費の遅れに警報を置き、過負荷になる前に気づけるようにする",
+					"firstStep": "重要な更新を運ぶキューの滞留時間を測る指標が、監視にあるか確かめる"
+				}
+			]
+		},
+		{
+			"id": "restore-attempt-does-not-hold",
+			"viewpoint": "recovery.reoverload",
+			"title": "復旧の試みが持たず、再起動と再同期まで広がる",
+			"whatHappened": "2回目の停止で、最初に取引を戻そうとした試みは持たず、自動停止に戻った。復旧にはコアシステムの再起動とデータベースの再同期が必要になり、その間はすべての API が使えなかった。再開は段階的に、一時的なレート制限をかけて進め、制限のために一部のポートフォリオが読み込めなかった。",
+			"quotes": [
+				"An initial attempt to restore trading did not hold, and the exchange entered an automated halt at 19:35 UTC.",
+				"During the second outage, some databases also needed to be manually resynced before we could restore trading.",
+				"After markets reopened, some portfolios did not load because of the temporary rate limits we applied for an orderly reopening."
+			],
+			"reportedFixes": [],
+			"lookFor": [
+				"障害のあとの再開手順（runbook）に、負荷を絞って段階的に戻す手順（レート制限・接続数の上限・順番）が書かれていないこと",
+				"データベースやレプリカの再同期を、人が手でやる前提の手順と、その所要時間の見積りがないこと",
+				"一度に全クライアントが再接続できる設定（再接続の待ち時間にばらつきがないクライアント、接続数に上限のないゲートウェイ）"
+			],
+			"countermeasures": [
+				{
+					"action": "復旧の再開手順に、負荷を絞って段階的に戻す手順と、再同期の所要時間を書き、訓練で確かめる",
+					"firstStep": "最重要のサービスの再開手順を開き、再開直後に受け取る量を絞る手順があるか確かめる"
+				}
+			]
+		}
+	]
+}
