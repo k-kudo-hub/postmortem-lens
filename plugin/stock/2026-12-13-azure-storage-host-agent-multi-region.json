@@ -1,0 +1,110 @@
+{
+	"id": "2026-12-13-azure-storage-host-agent-multi-region",
+	"title": "内部のセキュリティスキャンが眠っていた欠陥を踏み、Azure Storage が複数のリージョンで使えなくなった障害",
+	"provider": "Microsoft",
+	"service": "Azure Storage と、それに依存するサービス（複数のリージョン）",
+	"startedAt": "2026-12-13",
+	"duration": "約18.5時間（2026-12-13 17:20 UTC 〜 2026-12-14 11:55 UTC）。99.9% 超のデータは 04:30 UTC に回復",
+	"source": {
+		"title": "Preliminary Post Incident Review (PIR) – Azure Storage and dependent services – Failures and unavailability in multiple regions（Tracking ID: YG6T-SK8）",
+		"url": "https://azure.status.microsoft/en-us/status/history/?trackingId=YG6T-SK8",
+		"publisher": "Microsoft",
+		"note": "Azure status history の Tracking ID YG6T-SK8 の暫定の報告（Preliminary PIR）。最終の報告は内部の振り返りのあと（通常14日以内）に出るとされている。Microsoft は各報告を5年間残すとしている"
+	},
+	"summary": "各サーバーで健全性を管理するホスト管理サービスに眠っていた欠陥が、内部の認可されたセキュリティスキャンで引き起こされ、一部のサーバーでサービスが止まった。止まったサーバーはデータを守るため自動で切り離され、複数のリージョンでストレージが使えなくなった。回復の手順は新しく、自動化の調整に時間がかかった。",
+	"weaknesses": [
+		{
+			"id": "latent-defect-triggered-by-routine-job",
+			"viewpoint": "trigger.latent-change",
+			"title": "定期的・補助的なジョブが、眠っていた欠陥を一斉に踏む",
+			"whatHappened": "ホスト管理サービスに眠っていた欠陥が、内部のセキュリティスキャンで引き起こされ、一部のサーバーでサービスが突然止まった。スキャンは通常の運用の一部で、障害を起こす意図のない処理だった。",
+			"quotes": [
+				"We identified a latent software defect in the service that caused it to stop unexpectedly on a subset of servers.",
+				"Our analysis determined that the defect was triggered by one of our internal, authorized security scans."
+			],
+			"reportedFixes": [
+				"As a further safeguard, we are deploying a permanent fix to the host management service following safe deployment practices. (Estimated completion: April 2027)"
+			],
+			"lookFor": [
+				"本番の全台・全リージョンを対象に、脆弱性スキャン・構成の監査・バックアップの検証を同時に走らせる CronJob・GitHub Actions の schedule・systemd timer の設定",
+				"スキャンや監査のエージェントが、サーバー上の管理用のサービス（ホストエージェント・サイドカー）に負荷や特殊な操作を掛けるのに、対象の台数を絞っていない設定",
+				"運用ジョブの実行の記録と、障害の発生時刻を突き合わせられないログ・ダッシュボードの設計"
+			],
+			"countermeasures": [
+				{
+					"action": "定期的なスキャンや監査のジョブも、アプリケーションの変更と同じく、対象を小さく始めて段階的に広げる",
+					"firstStep": "本番に触れる定期ジョブを一覧にし、対象の台数・リージョンを絞る設定があるかを確かめる"
+				}
+			]
+		},
+		{
+			"id": "scan-rollout-not-progressive",
+			"viewpoint": "trigger.rollout-scope",
+			"title": "新しいスキャンを、限られた範囲から始めずに広く走らせる",
+			"whatHappened": "障害は複数のリージョンのストレージにまたがった。再発防止として、新しいスキャンは限られた範囲から段階的に広げる運用に改められた。",
+			"quotes": [
+				"a subset of Azure Storage infrastructure across multiple Azure public cloud regions experienced failures that made some storage resources unavailable.",
+				"As a precaution during the incident, we also paused deployment activities on the platform worldwide."
+			],
+			"reportedFixes": [
+				"New security scans, including future runs of this one, will be rolled out progressively starting with a limited scope and consistent with our safe deployment practices. (Completed)"
+			],
+			"lookFor": [
+				"リージョン・クラスタごとの段階（カナリア・ウェーブ）を設けず、全環境へ同時に適用するデプロイの設定（Terraform・Helm・Argo CD・GitHub Actions のマトリクス）",
+				"新しい運用ツール・エージェントの導入が、アプリケーションのデプロイの段階の仕組みを通らずに直接行われている手順"
+			],
+			"countermeasures": [
+				{
+					"action": "運用ツールや新しいジョブの有効化にも、アプリケーションと同じ段階的な展開（小さな範囲から、問題がなければ広げる）を適用する",
+					"firstStep": "運用ツールの有効化が、アプリケーションの展開と同じ段階の設定を通っているかを確かめる"
+				}
+			]
+		},
+		{
+			"id": "recovery-procedure-not-automated",
+			"viewpoint": "recovery.auto-recovery-scope",
+			"title": "想定していない故障の回復手順が新しく、自動化に時間がかかる",
+			"whatHappened": "回復には各サーバーのサービスをリセットする新しい手順が必要だった。手順は少数のサーバーで確かめられたが、回復のツールと権限の問題で自動化が遅れ、先に手作業で進めた。",
+			"quotes": [
+				"The procedure was new, so we adapted our automation to run it safely.",
+				"We began applying the validated recovery procedure to affected storage clusters manually, while challenges with recovery tooling and permissions delayed automating it."
+			],
+			"reportedFixes": [
+				"We have enhanced our tooling automation capabilities to ensure safe and more rapid recovery for broader cloud impacting scenarios like in this instance. (Completed)"
+			],
+			"lookFor": [
+				"障害時の手順書（runbook・Wiki・docs/ の復旧手順）が、手作業のコマンドの羅列で、多数の台を一括で安全に進める自動化（スクリプト・ワークフロー）がないもの",
+				"復旧用の自動化（Ansible・SSM・GitHub Actions のワークフロー）が使う ID に、必要な権限が付いているかを試した記録がないこと",
+				"復旧の操作を、台数を区切って進める（バッチ・並列数の上限）設定がない自動化"
+			],
+			"countermeasures": [
+				{
+					"action": "『サーバー上のエージェントや状態をリセットして戻す』手順を、権限まで含めて自動化し、少数で確かめてから区切って広げられる形にしておく",
+					"firstStep": "復旧の手順書のうち、手作業の手順を挙げ、その自動化に必要な権限が付いているかを確かめる"
+				}
+			]
+		},
+		{
+			"id": "dependent-services-share-storage",
+			"viewpoint": "cascade.shared-entry",
+			"title": "多くのサービスが、同じストレージの基盤に依存している",
+			"whatHappened": "ストレージが使えなくなったことで、コンピュート・データベース・監視・コンテナのレジストリなど、多くの依存サービスにも影響が広がった。",
+			"quotes": [
+				"Customers whose data was served by the affected servers may have seen failed storage operations, increased latency, or intermittent availability.",
+				"This resulted in substantial improvements in storage availability and the recovery of dependent Azure services, including virtual machines and database services."
+			],
+			"reportedFixes": [],
+			"lookFor": [
+				"アプリケーション・データベース・ログ・コンテナのイメージ・バックアップが、同じリージョンの同じストレージアカウントやバケットにある構成（Terraform・Bicep・CloudFormation の定義）",
+				"監視・ログの保存先が、監視する対象と同じストレージ基盤にあり、障害の最中に見られなくなりうる構成",
+				"コンテナのレジストリを1つのリージョンだけに置き、ほかのリージョンに複製していない設定"
+			],
+			"countermeasures": [
+				{
+					"action": "重要なデータ・イメージ・監視の保存先を、別のリージョンまたは別の基盤に複製し、切り替えの手順を試しておく",
+					"firstStep": "リージョンとストレージの定義を一覧にし、1つのストレージ基盤の障害で同時に使えなくなる要素を数える"
+				}
+			]
+		}
+	]
+}
