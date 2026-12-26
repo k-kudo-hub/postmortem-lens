@@ -1,0 +1,91 @@
+{
+	"id": "2026-12-14-azure-dns-west-europe-resolver",
+	"title": "内部 DNS リゾルバの退行と再試行の急増で、Azure の多くのサービスが西ヨーロッパで名前解決に失敗した障害",
+	"provider": "Microsoft",
+	"service": "Azure DNS の内部の再帰リゾルバ（西ヨーロッパ）と、それに依存する Azure のサービス",
+	"startedAt": "2026-12-14",
+	"duration": "約5時間（2026-12-14 10:55 UTC 〜 16:00 UTC）。リゾルバの健全性は 16:30 UTC に正常へ戻った",
+	"source": {
+		"title": "Post Incident Review (PIR) – Azure DNS – Resolution failures and timeouts for multiple services in West Europe（Tracking ID: JR7S-M18）",
+		"url": "https://azure.status.microsoft/en-us/status/history/?trackingId=JR7S-M18",
+		"publisher": "Microsoft",
+		"note": "Azure status history の Tracking ID JR7S-M18 の報告。Microsoft は各報告を5年間残すとしている"
+	},
+	"summary": "2種類の DNS ソフトウェアを別々の群で動かしていた内部リゾルバで、片方の新しいリリースにキャッシュ管理の退行があり、断続的に応答しなくなった。ヘルスチェックが健全な側へ通信を寄せ、クライアントの再試行も重なって、健全な側も西ヨーロッパだけ容量が足りず劣化した。依存する多くのサービスで名前解決の失敗とタイムアウトが起きた。",
+	"weaknesses": [
+		{
+			"id": "retry-surge-on-remaining-stack",
+			"viewpoint": "cascade.redistribution",
+			"title": "ヘルスチェックの切り替えと再試行が、残った側に負荷を寄せる",
+			"whatHappened": "片方の群が応答しなくなると、ヘルスチェックが通信を健全な側へ移し、失敗したクライアントの再試行が加わって要求が急増した。健全な側は西ヨーロッパでは処理に足りる資源がなく、同じく劣化した。",
+			"quotes": [
+				"Load balancer health probes then shifted traffic to the healthy stack, while DNS clients retrying earlier failures drove a surge in incoming requests.",
+				"The healthy stack absorbed this surge in every region except West Europe, where it lacked sufficient resources to handle the surge and it too became degraded."
+			],
+			"reportedFixes": [
+				"In the longer term, we are provisioning additional resource capacity on the resolver service across both software stacks, so that either stack can absorb future traffic spikes and the loss of the other without impact. (Estimated completion: April 2027)"
+			],
+			"lookFor": [
+				"DNS・API・キャッシュなどの前段に置いたロードバランサーのヘルスチェック設定（nginx の upstream・HAProxy・ALB/NLB のターゲットグループ）で、片方の群が落ちたときに残りの群が全負荷を受けられる台数・リソースがあるかを確かめていないもの",
+				"クライアント側の再試行（HTTP クライアント・gRPC・DNS リゾルバの設定）で、指数バックオフ・ジッター・再試行の総量の上限がないもの",
+				"リージョンごとに容量が違うのに、同じ前提でオートスケールの上限やリソースの要求を決めている設定"
+			],
+			"countermeasures": [
+				{
+					"action": "冗長な群の片方が落ちた場合に、もう片方が全負荷と再試行の急増を受けられる容量を、リージョンごとに確保して試す",
+					"firstStep": "片方の群を止めた状態で負荷を掛け、残りの群の CPU・メモリ・応答時間が耐えるかを確かめる"
+				},
+				{
+					"action": "クライアントの再試行に、指数バックオフとジッター、再試行の総量の上限を設ける",
+					"firstStep": "使っている HTTP・DNS・RPC のクライアントの再試行の設定を一覧にし、上限のないものを探す"
+				}
+			]
+		},
+		{
+			"id": "regression-needs-flag-and-load",
+			"viewpoint": "trigger.test-gap",
+			"title": "特定のフラグと負荷がそろう条件が、退行試験に入っていない",
+			"whatHappened": "リゾルバの退行は、特定の内部フラグがあり、かつ負荷が掛かっているときにだけ起きた。この条件は退行試験に含まれておらず、事前に見つからなかった。",
+			"quotes": [
+				"The nature of the regression in the recursive resolver stack occurred only when a specific internal flag was present and the resolver was under load.",
+				"This condition was not part of our regression testing and resulted in the regression not being caught earlier."
+			],
+			"reportedFixes": [
+				"We are enhancing our validation testing suite, to cover additional functional scenarios and fault testing to help de-risk this failure mode. (Estimated completion: January 2027)"
+			],
+			"lookFor": [
+				"CI の試験が、機能フラグ・設定の組み合わせを既定値の1通りでしか試していない設定（テストのマトリクスに、本番で有効なフラグの組み合わせがないもの）",
+				"負荷試験やキャッシュのヒット率の確認が、リリースの流れ（GitHub Actions・GitLab CI など）に入っていない構成",
+				"依存ソフトウェアの更新（リゾルバ・プロキシ・キャッシュ）を、本番と同じ設定と負荷で試さずに取り込む手順"
+			],
+			"countermeasures": [
+				{
+					"action": "本番で有効にしているフラグ・設定の組み合わせを、負荷を掛けた状態で試験に入れ、上流への問い合わせ数やキャッシュのヒット率を確かめる",
+					"firstStep": "本番の設定とフラグの一覧を、試験の設定と並べて、試していない組み合わせを挙げる"
+				}
+			]
+		},
+		{
+			"id": "shared-resolver-many-dependents",
+			"viewpoint": "cascade.shared-entry",
+			"title": "多くのサービスが、同じ内部の名前解決の入口を共有している",
+			"whatHappened": "1つの内部リゾルバが、Private Link のためのフォールバックを通して Azure Private DNS の解決経路に入っており、リゾルバの不調が多くの依存サービスと Private DNS の利用者に広がった。",
+			"quotes": [
+				"This resolver is primarily used internally by dependent Microsoft services for DNS name resolution, and it sits in the Azure Private DNS resolution path only when the 'fallback to internet' feature is enabled",
+				"For some services, this disrupted backend connections and caused internal service communication failures, which resulted in the additional downstream impact to customers."
+			],
+			"reportedFixes": [],
+			"lookFor": [
+				"クラスタ内の CoreDNS・VPC の DNS・社内リゾルバを、すべてのサービスが1つの経路で共有している構成（Kubernetes の dnsPolicy・CoreDNS の ConfigMap・Terraform の DNS 設定）",
+				"DNS の問い合わせに失敗したときのキャッシュ・タイムアウト・別のリゾルバへの切り替えが設定されていないもの",
+				"プライベート DNS ゾーンで、プライベートの記録がないときに公開の DNS へ戻す設定が、同じ1つのリゾルバに集まっている構成"
+			],
+			"countermeasures": [
+				{
+					"action": "名前解決の経路を、サービスごと・リージョンごとに分け、リゾルバが不調のときも別の経路や短い間のキャッシュで動き続けられるようにする",
+					"firstStep": "各サービスが使う DNS のリゾルバを一覧にし、1つのリゾルバが止まると同時に名前を引けなくなるサービスを数える"
+				}
+			]
+		}
+	]
+}
